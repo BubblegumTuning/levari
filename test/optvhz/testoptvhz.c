@@ -86,6 +86,18 @@ static void cfg_with_mini(const char *val) {
     cfg_load();
 }
 
+/* rewrite the user config with one player.persistent_state line and re-read it */
+static void cfg_with_persist(const char *val) {
+    const char *home = getenv("XDG_CONFIG_HOME");
+    char path[LV_MAX_PATH];
+    snprintf(path, sizeof path, "%s/levari/config", home);
+    FILE *f = fopen(path, "w");
+    if (!f) { printf("FAIL cfg_with_persist: cannot write %s\n", path); fails++; return; }
+    fprintf(f, "player.persistent_state = %s\n", val);
+    fclose(f);
+    cfg_load();
+}
+
 int main(void) {
     const char *home = getenv("HOME");
     if (!home) { printf("caller must set scratch HOME/XDG_CONFIG_HOME\n"); return 1; }
@@ -223,6 +235,34 @@ int main(void) {
     chk("config OFF accepted (case-insensitive)", cfg.ui_mini, 0);
     cfg_with_mini("maybe");
     chk("config garbage stays off", cfg.ui_mini, 0);
+
+    /* player.persistent_state: the session save/restore switch. Reader
+       pins (no config file = off, on/off case-insensitive, garbage stays
+       off) + the BASIC PERSIST checkbox click and its opt_save
+       persistence (the e2e save/restore loop is py_testsession). */
+    {   /* the no-key default needs the config file absent (the block
+           above left one behind) */
+        char p[LV_MAX_PATH];
+        snprintf(p, sizeof p, "%s/levari/config", getenv("XDG_CONFIG_HOME"));
+        unlink(p);
+    }
+    cfg_load();
+    chk("default persistent_state is off", cfg.persistent_state, 0);
+    cfg_with_persist("on");
+    chk("config on accepted", cfg.persistent_state, 1);
+    cfg_with_persist("OFF");
+    chk("config OFF accepted (case-insensitive)", cfg.persistent_state, 0);
+    cfg_with_persist("maybe");
+    chk("config garbage stays off", cfg.persistent_state, 0);
+    ui.opt_persist = cfg.persistent_state; /* what ui_opt_open does */
+    chk("opens at off", ui.opt_persist, 0);
+    ui.opt_tab = 0;   /* the ADV blocks above left it on 1: BASIC hit-tests are tab-gated */
+    Rect rp = opt_persist_rect();
+    click(rp.x + rp.w / 2, rp.y + rp.h / 2);
+    chk("PERSIST click toggles", ui.opt_persist, 1);
+    opt_save();
+    cfg_load();
+    chk("opt_save persisted on", cfg.persistent_state, 1);
 
     printf(fails ? "FAILED (%d)\n" : "ALL PASS\n", fails);
     return fails ? 1 : 0;

@@ -12,8 +12,8 @@
 #
 # CMake hard-fails on WIN32/APPLE configures when the tree is missing, the
 # same discipline as vendor/ffmpeg's avformat.h check. Run this at the repo
-# root before configuring those trees (mac112: in the synced lv-branchless
-# copy; wintest01: wherever the tree travels — curl required).
+# root before configuring those trees (curl required; hosts without
+# internet access use LV_OPUS_TARBALL, see offline mode below).
 #
 # Pin provenance: sha256 cross-verified identical between downloads.xiph.org
 # and the Debian pool opus_1.5.2.orig.tar.gz (2026-11-24). License: BSD-2
@@ -57,8 +57,8 @@ trap 'rm -rf "$WORK"' EXIT
 T=$WORK/opus-1.5.2
 
 if [[ -n ${LV_OPUS_TARBALL:-} ]]; then
-    # offline mode: verified tarball travels over LAN (mac112 cannot reach
-    # downloads.xiph.org; the sha gate below is the same, so trust is equal)
+    # offline mode: verified tarball travels over LAN (some build hosts
+    # cannot reach downloads.xiph.org; the sha gate below is the same, so trust is equal)
     echo "opus: using LV_OPUS_TARBALL=$LV_OPUS_TARBALL"
     cp "$LV_OPUS_TARBALL" "$WORK/t.tar.gz"
 else

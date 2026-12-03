@@ -11,6 +11,8 @@
 #include <stdio.h>
 #ifndef _WIN32
 #include <signal.h>
+#include <sys/stat.h>   /* mkdir for the session files (win: platform.h) */
+#include <sys/types.h>
 #endif
 #include "compat/win98_diag.h"
 
@@ -57,6 +59,85 @@ static int probe(const char *path) {
 
 static Player player;
 static Playlist playlist;
+
+/* ---- session save/restore (player.persistent_state) ----
+   The playlist rides the sanctioned m3u writer into <configdir>/
+   session.m3u8; the current row, position and transport state ride one
+   line in session.state: "<row> <frac> <state>" (row -1 = none, frac =
+   position within the track span 0..1, state = ST_*). argv files always
+   win over a restore. URL rows are never persisted (D3), so the saved
+   row is re-indexed into the saved file's row space; a URL current row
+   restores as no-selection/stopped. CUE virtual rows follow pl_save_m3u
+   semantics (bounds are not an m3u concept — same limitation as --save). */
+static void session_paths(char *m3u, size_t n3u, char *st, size_t nst) {
+    char path[LV_MAX_PATH];
+    cfg_path(path, sizeof path);
+    char dir[LV_MAX_PATH];
+    lv_strlcpy(dir, path, sizeof dir);
+    if (lv_dirname(dir)) mkdir(dir, 0755); /* same single-level idiom as cfg_save */
+    snprintf(m3u, n3u, "%s/session.m3u8", dir);
+    snprintf(st, nst, "%s/session.state", dir);
+}
+
+/* read the live transport under atomics; call BEFORE pl_player_stop —
+   the player thread's exit runs close_dec, which zeroes pos/total */
+static void session_save(Player *p, Playlist *pl) {
+    char m3u[LV_MAX_PATH], st[LV_MAX_PATH];
+    session_paths(m3u, sizeof m3u, st, sizeof st);
+    if (pl_save_m3u(pl, m3u) != 0) return;
+    int row = p->cur, state = p->state;
+    double frac = 0;
+    if (state == ST_PLAY || state == ST_PAUSE) {
+        long long base = p->track_start;
+        long long endf = p->track_end > 0 ? p->track_end : p->total_frames;
+        if (endf > base) {
+            frac = (double)(p->pos_frames - base) / (double)(endf - base);
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+        }
+    } else {
+        state = ST_STOP;
+    }
+    if (row >= 0 && row < pl->count && lv_is_url(pl->items[row].path)) row = -1;
+    if (row >= 0) { /* re-index past the URL rows pl_save_m3u skipped */
+        int r = 0;
+        for (int i = 0; i < row; i++)
+            if (!lv_is_url(pl->items[i].path)) r++;
+        row = r;
+    } else {
+        state = ST_STOP; /* no row to resume: nothing to seek back to */
+        frac = 0;
+    }
+    FILE *f = fopen(st, "w");
+    if (!f) return;
+    fprintf(f, "%d %.6f %d\n", row, frac, state);
+    fclose(f);
+}
+
+/* returns 1 = resume playback (fields seeded on p), 0 = restored stopped
+   (row selected only), -1 = nothing restored */
+static int session_restore(Player *p, Playlist *pl) {
+    char m3u[LV_MAX_PATH], st[LV_MAX_PATH];
+    session_paths(m3u, sizeof m3u, st, sizeof st);
+    if (pl_load_m3u(pl, m3u) != 0 || pl->count == 0) return -1;
+    int row = -1, state = ST_STOP;
+    double frac = 0;
+    FILE *f = fopen(st, "r");
+    if (f) {
+        if (fscanf(f, "%d %lf %d", &row, &frac, &state) != 3) row = -1;
+        fclose(f);
+    }
+    if (row < 0 || row >= pl->count) { row = -1; state = ST_STOP; }
+    if (state != ST_PLAY && state != ST_PAUSE) { state = ST_STOP; frac = 0; }
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    if (row >= 0) p->cur = row;
+    if (state == ST_STOP) return 0;
+    p->resume_pending = 1;
+    p->resume_frac = frac;
+    p->resume_paused = state == ST_PAUSE;
+    return 1;
+}
 
 int main(int argc, char **argv) {
     lv98_diag_init();
@@ -127,17 +208,31 @@ int main(int argc, char **argv) {
         else pl_add(&playlist, argv[i]);
     }
 
+    /* session restore (player.persistent_state): only when argv gave no
+       files — an explicit file list is always the user's intent */
+    int sess = -1;
+    if (cfg.persistent_state > 0 && playlist.count == 0)
+        sess = session_restore(&player, &playlist);
+
     pl_player_start(&player);
     lv98_tracef("pl_player_start:done");
     srv_start(&player);
     lv98_tracef("srv_start:done");
     mpris_start(&player);
     lv98_tracef("mpris_start:done");
-    if (playlist.count > 0) pl_post(&player, CMD_PLAY, 0);
+    /* a restored-stopped session selects its row but does not play */
+    if (playlist.count > 0 && sess != 0)
+        pl_post(&player, CMD_PLAY, player.cur >= 0 ? player.cur : 0);
     if (selftest > 0) ui_deadline_ms = (unsigned)(selftest * 1000);
     lv98_tracef("ui_run:enter");
     int ui_rc = ui_run(&player, show_pl);
     lv98_tracef("ui_run:rc=%d", ui_rc);
+    /* session save BEFORE the join: the player thread's exit runs
+       close_dec, which zeroes pos/total (the deadline exit of
+       --selftest rides this same path — that is what makes the
+       save/restore loop drivable headlessly) */
+    if (cfg.persistent_state > 0)
+        session_save(&player, &playlist);
     mpris_stop();
     srv_stop();
     /* the readout line is the selftest protocol's answer — every gate

@@ -66,9 +66,11 @@ static void snap(void) {
     memcpy(ref, s->pixels, sz);
 }
 
-/* count surface pixels OUTSIDE Rect r that differ from the snapshot */
+/* count surface pixels OUTSIDE Rect r that differ from the snapshot.
+   bpp-aware (the Cyrillic sweep runs it on a native RGB565 surface too). */
 static long diff_outside(const Rect *r) {
     SDL_Surface *s = ui.smain;
+    const int bpp = s->format->BytesPerPixel;
     long d = 0;
     for (int y = 0; y < s->h; y++) {
         const Uint8 *row = (const Uint8 *)s->pixels + (size_t)y * s->pitch;
@@ -77,8 +79,8 @@ static long diff_outside(const Rect *r) {
             int in = x >= r->x && x < r->x + r->w &&
                      y >= r->y && y < r->y + r->h;
             if (in) continue;
-            size_t o = (size_t)x * 4;
-            if (memcmp(row + o, refrow + o, 4)) d++;
+            size_t o = (size_t)x * bpp;
+            if (memcmp(row + o, refrow + o, (size_t)bpp)) d++;
         }
     }
     return d;
@@ -275,6 +277,74 @@ int main(void) {
         chk("16px glyph on RGB565: glyph present", green > 0, 1);
         chk("16px glyph on RGB565: zero clobbered pixels", bad, 0);
         SDL_FreeSurface(s565);
+    }
+
+    /* --- Cyrillic marquee sweep: 10 Hz-style full cycle -------------------
+       field report (2026-11-30): with a Cyrillic title the scroller
+       stuttered and the time box / main window flickered — the host had
+       run out of RAM and was swapping, levari was innocent (see the
+       draw-regions triage rule). The sweep stays as the regression guard:
+       it drives the strip pass exactly as the focused 10 Hz scheduler does
+       (2 px per pass, a TIME pass once per 10 frames) for a whole padded
+       cycle and byte-compares OUTSIDE the strip after EVERY frame, so any
+       writer escaping the marquee clip shows up here. Run on both the
+       32bpp surface and a native RGB565 one (the framebuffer-accel=0
+       floor shape). */
+    /* real UTF-8: "  Эй, ухнем! Фёдор Шаляпин - Volga boat song" */
+    lv_strlcpy(ui.title,
+               "  \xd0\xad\xd0\xb9, \xd1\x83\xd1\x85\xd0\xbd\xd0\xb5\xd0\xbc!"
+               " \xd0\xa4\xd1\x91\xd0\xb4\xd0\xbe\xd1\x80 \xd0\xa8\xd0\xb0"
+               "\xd0\xbb\xd1\x8f\xd0\xbf\xd0\xb8\xd0\xbd - Volga boat song",
+               sizeof ui.title);
+    {
+        int len = font_w16(ui.title);
+        chk("cyrillic title takes the marquee path", len > R_TSCROLL.w - 4, 1);
+        ui.scroll_off = 0;
+        draw_main(D_M_FULL);
+        snap();
+        long bad = 0, first_bad_off = -1;
+        int frames = (len + 20) / 2 + 10;
+        for (int i = 0; i < frames; i++) {
+            draw_main(D_M_TITLE);
+            long d = diff_outside(&R_TSCROLL);
+            if (d && !bad) first_bad_off = ui.scroll_off;
+            bad += d;
+            snap();
+            if (i % 10 == 9) {          /* the 1 s poll rides in */
+                p.pos_frames += 44100;
+                draw_main(D_M_TIME);
+                snap();
+            }
+        }
+        chk("cyrillic 10Hz sweep: zero pixels outside the strip (32bpp)", bad, 0);
+        if (bad) printf("  first escape at scroll_off=%ld\n", (long)first_bad_off);
+
+        /* same sweep on a native RGB565 main surface */
+        SDL_Surface *s32 = ui.smain;
+        ui.smain = SDL_CreateRGBSurfaceWithFormat(0, MAIN_W, MAIN_H, 16,
+                                                  SDL_PIXELFORMAT_RGB565);
+        if (ui.smain) {
+            ui.scroll_off = 0;
+            draw_main(D_M_FULL);
+            snap();
+            bad = 0; first_bad_off = -1;
+            for (int i = 0; i < frames; i++) {
+                draw_main(D_M_TITLE);
+                long d = diff_outside(&R_TSCROLL);
+                if (d && !bad) first_bad_off = ui.scroll_off;
+                bad += d;
+                snap();
+                if (i % 10 == 9) {
+                    p.pos_frames += 44100;
+                    draw_main(D_M_TIME);
+                    snap();
+                }
+            }
+            chk("cyrillic 10Hz sweep: zero pixels outside the strip (565)", bad, 0);
+            if (bad) printf("  first escape at scroll_off=%ld (565)\n", (long)first_bad_off);
+            SDL_FreeSurface(ui.smain);
+        }
+        ui.smain = s32;
     }
 
     free(ref);

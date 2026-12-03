@@ -141,6 +141,22 @@ static void load_track_locked(Player *p, int idx, int report) {
     }
     if (t->end_sec > 0 && p->total_frames > 0)
         p->track_end = (long long)(t->end_sec * p->rate);
+    /* session resume (player.persistent_state): one-shot, applied to the
+       row that actually loaded — a dead-row walk resumes on the survivor.
+       frac is relative to the track span, so CUE bounds and a rate that
+       differs from the saved session are both absorbed; frac 0 (or a
+       failed seek) simply starts from the top. */
+    if (p->resume_pending) {
+        p->resume_pending = 0;
+        long long endf = p->track_end > 0 ? p->track_end : p->total_frames;
+        if (p->resume_frac > 0.0 && endf > p->track_start + 1) {
+            long long f = p->track_start +
+                (long long)(p->resume_frac * (double)(endf - p->track_start));
+            if (f >= endf) f = endf - 1;
+            if (dec_seek(d, f) == 0) p->pos_frames = f;
+        }
+        if (p->resume_paused) { p->state = ST_PAUSE; ao_pause(); }
+    }
     if (!t->duration) {
         long long len = (p->track_end ? p->track_end : p->total_frames) - p->track_start;
         if (len > 0 && p->rate > 0) {

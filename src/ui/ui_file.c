@@ -26,6 +26,45 @@ static int fcmp(const void *a, const void *b) {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+#if defined(LV_WIN9X) && defined(_WIN32)
+/* Era readdir (win98_fs.c over FindFirstFileA) yields ACP bytes, but the
+   font path decodes UTF-8 (font_utf8_next) — a bare 0xE4 has no valid
+   continuation and draws the '?' fallback glyph. The flagship mingw dirent
+   already returns UTF-8, so this divergence is era-only. DISPLAY-ONLY:
+   the stored name stays raw ACP so path joins and fopen keep working.
+   CP1252 (Western ACP): 0xA0..0xFF are identity codepoints, 0x80..0x9F
+   ride the table; the five undefined slots encode as C2 8x and still
+   draw '?' — same as before, no crash. OEM-vs-ACP on a real 98 FAT box
+   is a documented residual (Win2k/NTFS answers ACP). */
+static void lv98_name_utf8(const char *acp, char *out, size_t n) {
+    static const unsigned short hi[32] = {
+        0x20AC,0x0081,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,
+        0x02C6,0x2030,0x0160,0x2039,0x0152,0x008D,0x017D,0x008F,
+        0x0090,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,
+        0x02DC,0x2122,0x0161,0x203A,0x0153,0x009D,0x017E,0x0178
+    };
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)acp; *p; p++) {
+        unsigned cp = *p;
+        if (cp >= 0x80 && cp <= 0x9F) cp = hi[cp - 0x80];
+        if (cp < 0x80) {
+            if (o + 1 >= n) break;
+            out[o++] = (char)cp;
+        } else if (cp < 0x800) {
+            if (o + 2 >= n) break;
+            out[o++] = (char)(0xC0 | (cp >> 6));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            if (o + 3 >= n) break;
+            out[o++] = (char)(0xE0 | (cp >> 12));
+            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[o++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    out[o] = 0;
+}
+#endif
+
 /* the field mirrors the current folder whenever it has no caret (or the
    pseudo-root is showing, where no path applies) */
 static void file_sync_field(void) {
@@ -466,9 +505,16 @@ void ui_draw_file(void) {
             isdir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
         }
         char line[LV_MAX_PATH];
+#if defined(LV_WIN9X) && defined(_WIN32)
+        char disp[LV_MAX_PATH];
+        lv98_name_utf8(name, disp, sizeof disp);
+        const char *dn = disp;
+#else
+        const char *dn = name;
+#endif
         /* pseudo-root entries are drive roots, already ending in "\" */
-        snprintf(line, sizeof line, "%s%s", name,
-                 (isdir && name[strlen(name) - 1] != '\\') ? "/" : "");
+        snprintf(line, sizeof line, "%s%s", dn,
+                 (isdir && dn[strlen(dn) - 1] != '\\') ? "/" : "");
         int fit = font_fit(line, list.w - 6);
         if ((int)strlen(line) > fit) line[fit] = 0;
         Uint32 c = isdir ? ui_col(s, 255, 255, 255) : ui_col(s, 170, 170, 170);

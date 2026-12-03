@@ -10,7 +10,8 @@ typedef struct {
     char lib_dirs[CFG_MAX_LIBDIRS][LV_MAX_PATH]; /* library.dir, repeatable */
     int  lib_dir_n;
     char lib_index[LV_MAX_PATH];   /* library.index; "" = XDG default */
-    char libav_dir[LV_MAX_PATH];   /* libav.dir; "" = system search */
+    char libav_dir[LV_MAX_PATH];   /* libav.dir; "" = system search (Windows: OFF) */
+    char opus_dir[LV_MAX_PATH];    /* opus.dir; preferred dir (Windows: the ONLY dir, "" = OFF) */
     char audio_backend[16];        /* audio.backend: "" auto | pulse | alsa | null */
     char audio_device[128];        /* audio.device; "" = default */
     char socket_path[LV_MAX_PATH]; /* daemon.socket; "" = XDG default */
@@ -18,6 +19,12 @@ typedef struct {
     int  shuffle_remember; /* player.shuffle_remember: -1 unset, 0 off, 1 on */
     int  shuffle;          /* player.shuffle: remembered state, -1 unset */
     int  fade_stop;        /* player.fade_stop: 0 off, 1 on; default on */
+    int  persistent_state; /* player.persistent_state: 0 off (default), 1 on =
+                              save the playlist + current row + position +
+                              transport state at exit (session.m3u8 +
+                              session.state beside the config file) and
+                              restore them at launch when no files were
+                              given on the command line */
     int  allow_large;      /* decode.allow_large: 0 off (default), 1 on =
                               accept files over the 256 MB ingest cap */
     int  ui_aot;           /* ui.always_on_top: 0 off (default), 1 on =

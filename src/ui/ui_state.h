@@ -35,7 +35,7 @@ enum {
     PB_SHUF, PB_REPEAT, PB_ADD, PB_REM, PB_CLOSE, PB_LIB, PB_SCAN, PB_X, PB_SSCOPE, FB_ADDDIR, FB_X, B_URLX, IB_X,
     EQB_ON, EQB_FLAT, EQB_ROCK, EQB_POP, EQB_JAZZ, EQB_X, EQB_RESET,
     OPTB_SAVE, OPTB_CLOSE, OPTB_TPL, OPTB_TEQ, OPTB_TVIS, OPTB_TSRCH, OPTB_TSHUF,
-    OPTB_TFADE, OPTB_TAOT, OPTB_TMINI, OPTB_TLARGE, OPTB_TFPS, OPTB_TENC, OPTB_VHZ, OPTB_RG,
+    OPTB_TFADE, OPTB_TAOT, OPTB_TMINI, OPTB_TPS, OPTB_TLARGE, OPTB_TFPS, OPTB_TENC, OPTB_VHZ, OPTB_RG,
     OPTB_SCAN, OPTB_CLEAR, OPTB_CHK, OPTB_VERIFY, OPTB_X, OPTB_TABB, OPTB_TABA, OPTB_TABU,
     B_NONE
 };
@@ -104,6 +104,7 @@ typedef struct {
                                     field's end on focus) */
     char opt_field[OPTF_N][LV_MAX_PATH];
     int opt_pl, opt_eq, opt_vis, opt_srch, opt_shuf, opt_fade, opt_large, opt_f10;
+    int opt_persist;            /* BASIC PERSIST checkbox copy (cfg.persistent_state) */
     int opt_vhz;                /* ADV cycle button copy: 10/24/30/60 (cfg.vis_hz) */
     int opt_rg;                 /* ADV cycle button copy: 0 off / 1 track / 2 album (cfg.replaygain) */
     int opt_enc;                 /* LEGACY button cycle: 0 auto, 1 latin1, 2 cp1251, 3 utf8, 4 shiftjis (cfg value = opt_enc - 1) */

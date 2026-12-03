@@ -42,15 +42,23 @@ static inline void lv_fmt_time(char *buf, size_t n, long long sec) {
 }
 
 #ifndef LV_VERSION
-#define LV_VERSION "0.4.1"
+#define LV_VERSION "0.4.2"
 #endif
 
 /* Dev-build identity (see the dev-identity block in CMakeLists.txt): the
    suffix is empty exactly at a release cut commit with a clean tree, and
-   "-dev-<shortsha>" everywhere else. LV_VERSION alone stays the bare
-   release version — the library index header embeds it under a 31-byte
-   budget and must not churn per commit; display and MCP strings use
-   LV_BUILD_ID. Hand-compiled TUs without the CMake define get no suffix. */
+   "-dev-<shortsha>" everywhere else. It arrives from lv_gen/lv_dev_suffix.h,
+   which the lv_dev_identity build step regenerates from git on EVERY build
+   (tools/gen_dev_suffix.cmake) — commit then rebuild refreshes the token,
+   no re-configure needed. LV_VERSION alone stays the bare release version —
+   the library index header embeds it under a 31-byte budget and must not
+   churn per commit; display and MCP strings use LV_BUILD_ID. Hand-compiled
+   TUs (and era compilers predating __has_include) get no suffix. */
+#if defined(__has_include)
+#  if __has_include("lv_dev_suffix.h")
+#    include "lv_dev_suffix.h"
+#  endif
+#endif
 #ifndef LV_DEV_SUFFIX
 #define LV_DEV_SUFFIX ""
 #endif

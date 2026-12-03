@@ -5,6 +5,34 @@
 #include <xmmintrin.h>
 #endif
 
+/* Specification (I/O contract, verified bit-identical against the previous
+   implementation by corpus FNV at production flags, both -ffp-contract
+   modes):
+
+   dsp_flush_denormals  : set FTZ+DAZ on the calling thread.
+   eq_*                 : state mutators + the gain/filter pipeline below.
+   eq_process(e, buf, frames, ch)
+     disabled            -> buf untouched
+     preamp_db changed   -> refresh preamp_gain/preamp_q (one pow per change)
+     no active band, q==16384      -> buf untouched
+     no active band, q<=65536      -> exact integer Q14 loop (below)
+     otherwise           -> v = (float)buf * preamp_gain;
+                            for each active band b in ASCENDING order:
+                              v = b0*v + b1*x1 + b2*x2 - a1*y1 - a2*y2
+                            (float, evaluation order fixed, state shifted);
+                            clamp to int16, store.
+   rg_q_for_db(db)      : clamp [-20,12], Q14 round of pow(10,db/20).
+   rg_scale(q, buf, n)  : q==16384 untouched, else the same Q14 loop.
+   ws_init(w, speed)    : clamp speed to [0.5,2.0].
+   ws_process(w, in, frames, ch, out)
+     WSOLA hop loop; per hop the splice offset d* is the FIRST strict
+     minimum of err(d) = sum_i (base[d+i]-tail[i])^2 over the coarse-to-fine
+     evaluation order below. err is exact int64 and its partial sums are
+     monotone non-decreasing, so a candidate whose running sum has reached
+     the incumbent best can be abandoned: it can no longer satisfy e < best.
+     The blend and both gain loops use fixed float/double expressions whose
+     evaluation order is part of the contract. */
+
 void dsp_flush_denormals(void) {
 #if defined(__SSE__)
     /* FTZ flushes subnormal results, DAZ reads subnormal state as zero:
@@ -223,11 +251,34 @@ void ws_init(WS *w, double speed) {
     w->s = speed;
 }
 
-static long long ws_err(const int16_t *f, const int16_t *t, int n) {
+/* samples between abandon checks: big enough that the per-block horizontal
+   sum and cap test amortize, small enough that strongly-correlated audio
+   (the case that wins the search) trips the cap early. Measured at the
+   production -O3 on this host over noise/tone/music at 0.5..2.0x: 64 is
+   the sweet spot (32 pays per-block overhead, 128+ abort too late). */
+#define WS_ERR_BLOCK 64
+
+/* squared difference sum, abandoned once the running total reaches cap:
+   every term is non-negative, so a partial sum >= cap can only grow —
+   such a candidate can never win the strict `e < best` comparison, and
+   abandoning it cannot change the winner or any tie's first-winner.
+   The block bound is a runtime value on purpose: a constant trip count
+   gets fully unrolled to scalar and loses the vectorized reduction the
+   plain loop earns on every tier; the runtime bound keeps that shape and
+   runs the cap test once per block. The exact int64 sum is still returned
+   whenever a candidate stays under cap. */
+static long long ws_err(const int16_t *f, const int16_t *t, int n, long long cap) {
     long long err = 0;
-    for (int i = 0; i < n; i++) {
-        int diff = (int)f[i] - t[i];
-        err += (long long)diff * diff;
+    for (int i = 0; i < n; i += WS_ERR_BLOCK) {
+        int blk = n - i;
+        if (blk > WS_ERR_BLOCK) blk = WS_ERR_BLOCK;
+        long long part = 0;
+        for (int j = 0; j < blk; j++) {
+            int diff = (int)f[i + j] - t[i + j];
+            part += (long long)diff * diff;
+        }
+        err += part;
+        if (err >= cap) return err;
     }
     return err;
 }
@@ -238,13 +289,15 @@ static long long ws_err(const int16_t *f, const int16_t *t, int n) {
    periodic material with several near-equal minima a period apart, where
    the chosen d may sit a few samples off the true best — a marginally
    softer blend, not an artifact (measured: the brute force search was
-   1.9% of a core at 0.75x, more than any decoder) */
+   1.9% of a core at 0.75x, more than any decoder). Evaluation order and
+   the strict < keep the winner identical to the exhaustive contract;
+   the incumbent best is handed to ws_err as the abandon bound. */
 static int ws_search(const int16_t *base, const int16_t *tail, int ov) {
     const int step = 4;
     int bd = 0;
     long long best = (long long)1 << 60;
     for (int d = -WS_SEARCH; d <= WS_SEARCH; d += step) {
-        long long e = ws_err(base + d, tail, ov);
+        long long e = ws_err(base + d, tail, ov, best);
         if (e < best) { best = e; bd = d; }
     }
     int lo = bd - step, hi = bd + step;
@@ -252,7 +305,7 @@ static int ws_search(const int16_t *base, const int16_t *tail, int ov) {
     if (hi > WS_SEARCH) hi = WS_SEARCH;
     for (int d = lo; d <= hi; d++) {
         if ((d + WS_SEARCH) % step == 0) continue; /* already a grid point */
-        long long e = ws_err(base + d, tail, ov);
+        long long e = ws_err(base + d, tail, ov, best);
         if (e < best) { best = e; bd = d; }
     }
     return bd;

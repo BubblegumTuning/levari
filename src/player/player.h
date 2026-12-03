@@ -53,6 +53,14 @@ typedef struct {
     int url_checked;       /* player-thread only: urlIndex banked/considered
                               for the CURRENT track (set at first decoded
                               chunk; reset on every track load) */
+    /* session resume (player.persistent_state): seeded by main BEFORE the
+       player thread starts (thread creation is the happens-before — plain
+       fields, never written again), consumed by the first successful
+       load_track_locked: seek to resume_frac of the track span, then park
+       paused if the saved transport state was paused. */
+    int resume_pending;
+    double resume_frac;
+    int resume_paused;
     long long fade_total, fade_left; /* frames of the running fade */
     _Atomic int pan;      /* -32..32 left..right balance */
     _Atomic int cmd;

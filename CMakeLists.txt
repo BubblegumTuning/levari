@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(levari VERSION 0.4.1 LANGUAGES C)
+project(levari VERSION 0.4.2 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -12,31 +12,16 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # clean (untracked files do not count; they do not enter the binaries).
 # The suffix NEVER enters LV_VERSION itself — the library index header
 # embeds the bare version inside its 31-byte budget and must not churn per
-# commit. The verdict is computed at CONFIGURE time: commit without
-# re-running cmake and the running build keeps the old string. A checkout
-# without .git (a git-archive sync copy, an extracted package) cannot
-# self-identify and defaults to no suffix — pass -DLV_DEV_SUFFIX="-dev-<sha>"
-# explicitly there when reproducing a dev build.
+# commit. The verdict is recomputed at BUILD time (tools/gen_dev_suffix.cmake
+# runs on every build and refreshes lv_gen/lv_dev_suffix.h, which common.h
+# pulls in via __has_include): commit then rebuild and the token follows
+# HEAD — no re-configure needed. A checkout without .git (a git-archive sync
+# copy, an extracted package) cannot self-identify and falls back to this
+# cache value — pass -DLV_DEV_SUFFIX="-dev-<sha>" explicitly there when
+# reproducing a dev build.
 set(LV_DEV_SUFFIX "" CACHE STRING
     "build-ID suffix for trees that cannot self-identify (no .git); auto-computed from git otherwise")
 find_package(Git QUIET)
-if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
-    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=7 HEAD
-        OUTPUT_VARIABLE lv_sha OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    execute_process(COMMAND ${GIT_EXECUTABLE} status --porcelain --untracked-files=no
-        OUTPUT_VARIABLE lv_dirty OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    execute_process(COMMAND ${GIT_EXECUTABLE} log -1 --format=%s
-        OUTPUT_VARIABLE lv_subject OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    if(NOT lv_sha STREQUAL "" AND (NOT lv_dirty STREQUAL ""
-            OR NOT lv_subject MATCHES "^Version ${PROJECT_VERSION}\\. "))
-        set(LV_DEV_SUFFIX "-dev-${lv_sha}")
-    else()
-        set(LV_DEV_SUFFIX "")
-    endif()
-endif()
-if(LV_DEV_SUFFIX)
-    add_compile_definitions(LV_DEV_SUFFIX="${LV_DEV_SUFFIX}")
-endif()
 
 # -DLV_SANITIZE=ON builds the whole tree with ASan+UBSan (dev builds only;
 # catches the races/overflows that the AFL front finds only via its harness)
@@ -69,6 +54,32 @@ endif()
 if(LV_STREAMING)
     add_compile_definitions(LV_URL_ENABLED=1)
 endif()
+
+# The build-time identity refresh. Runs on every build (no OUTPUT: always
+# executes; the script itself only rewrites the stamp when the verdict
+# changed, so a steady tree pays one cmake -P and zero recompiles). The
+# end-of-file loop orders EVERY target in this directory against it —
+# nearly all of them compile sources that include common.h.
+if(WIN32 AND NOT LV_WIN9X)
+    # The PE version resource rides the same fresh verdict (see the
+    # version-resource block in the levari target below).
+    set(LV_RC_GEN_ARGS
+        -DRC_IN=${CMAKE_CURRENT_SOURCE_DIR}/assets/version.rc.in
+        -DRC_OUT=${CMAKE_CURRENT_BINARY_DIR}/version.rc
+        -DRC_FILEVERSION=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0)
+endif()
+add_custom_target(lv_dev_identity ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DVERSION=${PROJECT_VERSION}
+        -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+        -DCACHE_SUFFIX=${LV_DEV_SUFFIX}
+        -DOUT=${CMAKE_CURRENT_BINARY_DIR}/lv_gen/lv_dev_suffix.h
+        ${LV_RC_GEN_ARGS}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_dev_suffix.cmake
+    COMMENT "levari: refresh dev-identity suffix from git"
+    VERBATIM)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/lv_gen")
 
 if(WIN32)
     # MinGW cross builds: point SDL2_DIR at the SDL2-mingw cmake dir, e.g.
@@ -465,6 +476,24 @@ if(WIN32)
             COMMENT "win98: setting MSLU Unicode-Aware PE flag"
             VERBATIM)
     endif()
+    if(NOT LV_WIN9X)
+        # PE version resource (assets/version.rc.in): publisher identity in
+        # Explorer and in AV/SmartScreen attribution — the metadata half of
+        # the false-positive story (the other half is Authenticode, which
+        # needs a real issuer). Era builds stay byte-identical: the era
+        # artifact is hardware-settled and never distributed. The @-substitution
+        # is done by the lv_dev_identity step on every build (LV_RC_GEN_ARGS),
+        # so FileVersion/ProductVersion can never carry a configure-time-stale
+        # dev suffix.
+        enable_language(RC)
+        # version.rc is produced by the lv_dev_identity step on every build
+        # (the end-of-file ordering loop runs it before levari), so a fresh
+        # tree has no version.rc on disk at configure — the source must be
+        # marked GENERATED or CMake's generate step refuses it.
+        set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/version.rc
+            PROPERTIES GENERATED TRUE)
+        target_sources(levari PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
+    endif()
     target_include_directories(levari PRIVATE src third_party ${SDL2_INCLUDE_DIRS})
     # static SDL2: single self-contained exe, no SDL2.dll needed
     target_link_libraries(levari "${SDL2_LIBDIR}/libSDL2.a"
@@ -494,10 +523,32 @@ lv_harden(levari)
 if(WIN32)
     # -mwindows: GUI subsystem (no console on double-click). GUI target
     # ONLY — lv_harden gives levari-mcp the same flags without it.
-    # No -Wl,-s: stripped exes trip heuristic AV scans
-    # (Behavior:Win32/DefenseEvasion) and the symbol table costs little
-    # here. MinGW-w64 links PE executables DYNAMICBASE (ASLR) by default.
+    # MinGW-w64 links PE executables DYNAMICBASE (ASLR) by default.
     target_link_options(levari PRIVATE -mwindows)
+    if(NOT LV_WIN9X)
+        # STRIP FLIP (2026-11-27): the flagship win exe ships STRIPPED.
+        # The old no-strip rule rested on ONE quarantine (pre-resource
+        # era, the primary user's machine, Behavior:Win32/DefenseEvasion.A!ml) and
+        # was re-tested end-to-end at e77c740 before flipping: the
+        # attributed trigger class (bare-soname probe walk) is GONE from
+        # the artifact (1428823/e77c740 — builtin opus, ffmpeg compiled
+        # out, Windows opt-in loading), and BOTH Defender legs came back
+        # green on the exact stripped bytes: the dedicated Windows testbed
+        # (MpCmdRun clean,
+        # real-time survival write+execute, selftest state=1, negative
+        # EXIT=1, MOTW Zone-3 clean, sig 1.463.497.0) AND the primary
+        # user's SmartScreen+cloud machine (SmartScreen "unrecognised app"
+        # prompt with a working Run-anyway — the ordinary cost of an
+        # unsigned download, NOT a quarantine; no Defender hit). The
+        # ~11 MB of .debug_* were vendored-MinGW archives never loaded
+        # at runtime (14.6 -> 2.9 MB; zip -9 4.63 -> 1.15 MB). Era stays
+        # UNSTRIPPED (hardware-settled, no stake); levari-mcp never
+        # strips. If a future artifact ever quarantines: revert this
+        # line, ship unstripped, and submit the tripped sample to
+        # Microsoft's FP portal citing the embedded build-ID. Full
+        # ledger: levari-maintenance skill, references/windows-build.md.
+        target_link_options(levari PRIVATE -Wl,-s)
+    endif()
 endif()
 
 # CPU tuning for ARM boards: -DLV_TUNE=arm1176jzf-s (Pi Zero 1 / Pi 1),
@@ -974,6 +1025,7 @@ if(LV_TESTS AND NOT CMAKE_CROSSCOMPILING)
     if(LV_PYTHON3)
         foreach(drv probe/probecheck tagwords/tagcheck verify/testverify
                     deadskip/testdeadskip dribble/daemon_dribble
+                    session/testsession
                     seekabort/testseekabort)
             string(REGEX REPLACE ".*/" "" _dn ${drv})
             if(_dn STREQUAL "probecheck")
@@ -988,3 +1040,18 @@ if(LV_TESTS AND NOT CMAKE_CROSSCOMPILING)
         endforeach()
     endif()
 endif()
+
+# Dev-identity ordering: every target in this directory compiles sources
+# that include common.h (which pulls lv_gen/lv_dev_suffix.h), so the
+# build-time refresh must run before any of them. INTERFACE targets have no
+# build step to order against; lv_dev_identity orders itself by definition.
+get_property(LV_IDENTITY_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(lv_t ${LV_IDENTITY_TARGETS})
+    if(lv_t STREQUAL lv_dev_identity)
+        continue()
+    endif()
+    get_target_property(lv_t_type ${lv_t} TYPE)
+    if(NOT lv_t_type STREQUAL "INTERFACE")
+        add_dependencies(${lv_t} lv_dev_identity)
+    endif()
+endforeach()

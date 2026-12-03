@@ -17,8 +17,8 @@
    a guard must break on behavior, not on library housekeeping.
 
    The ffmpeg row follows the shipped dlopen shape: no libav on the host
-   means the OBSERVE line and a skip (the formats are legitimately absent,
-   cf. mac112), but a host WITH libav must pass. The module family
+   means the OBSERVE line and a skip (the formats are legitimately absent),
+   but a host WITH libav must pass. The module family
    (mod/xm/it/s3m via libmodplug) cannot ship a committed fixture —
    copyright policy keeps module files in git-ignored test-assets; they
    stay manual cut-verification, same as the module title pins in the

@@ -84,7 +84,8 @@ plain `key = value` lines, `#` comments. Edit by hand or through the UI
 
     library.dir = ~/Music         repeatable; default ~/Music; used by `library scan`
     library.index =               index path override (default ~/.levari/index)
-    libav.dir =                   dir to dlopen libav*.so from (ffmpeg)
+    libav.dir =                   dir to load libav*.so from (ffmpeg), searched first
+    opus.dir =                    dir to load libopus from, searched first (Windows: required; win/mac ship it built in)
     audio.backend =               "" auto | pulse | alsa | sdl | null
     audio.device =                ALSA device name (default "default")
     daemon.socket =               socket path override (default XDG)
@@ -97,6 +98,14 @@ plain `key = value` lines, `#` comments. Edit by hand or through the UI
                                   shuffle_remember is on)
     player.fade_stop = on         0.5 s volume fade-out when stop is pressed
                                   (options window `FADE` toggle; on by default)
+    player.persistent_state = off save the playlist + current row + position +
+                                  transport state at exit and restore them at
+                                  launch when no files were given (files on
+                                  the command line always win). Session files
+                                  `session.m3u8` + `session.state` sit beside
+                                  the config; CUE virtual rows restore as
+                                  plain rows (same limitation as `--save`).
+                                  (options window BASIC `PERSIST` toggle)
     decode.allow_large = off      accept files over 256 MB; off = the decoder
                                   refuses them (options window ADV page,
                                   `LARGE` toggle)
@@ -156,23 +165,33 @@ drive letters — survive intact); each dir is scanned recursively.
 
 `libav.dir` points at the libav* **shared libraries** (libavformat/
 libavcodec/libavutil .so files), not the ffmpeg binary; they are searched
-in that directory before the system paths. Takes effect on restart, as
-does `daemon.socket`. The options ADVANCED page shows the detected ffmpeg
-**version** on its status line (the release of the library actually
-loaded — a bare-soname hit can be a newer major than the versioned
-candidates), and when the libraries resolve but `libav.dir` is empty,
-the field is prefilled with the directory they were found in (the field
-is shown only — saving keeps it; your own value is never overwritten).
-The status line also carries the ABI story: the binary reads libav
-struct fields directly, so it ships ready for the ffmpeg majors listed
-in its release notes (the current builds carry 6, 7 and 9) — install any
-of those and streaming works out of the box. A runtime library from a
-major outside that set is refused rather than half-loaded: the line goes
-red with `ffmpeg: found <version> - incompatible build` and ffmpeg
-formats stay off. On such a machine install a supported major, or build
-levari there (a build compiled on the machine always matches its own
-ffmpeg). The version readout and the `libav.dir` prefill say exactly
-what was found and where, whichever way the check lands.
+in that directory before the system paths (on Windows the directory is
+required — no system search at all, the 2026-11-27 Defender truce; the
+Windows build compiles the ffmpeg backend out regardless). Takes effect
+on restart, as does `daemon.socket`. The options ADVANCED page shows the
+detected ffmpeg **version** on its status line (the release of the
+library actually loaded — a bare-soname hit can be a newer major than
+the versioned candidates), and when the libraries resolve but
+`libav.dir` is empty, the field is prefilled with the directory they
+were found in (the field is shown only — saving keeps it; your own value
+is never overwritten). The status line also carries the ABI story: the
+binary reads libav struct fields directly, so it ships ready for the
+ffmpeg majors listed in its release notes (the current builds carry 6, 7
+and 9) — install any of those and streaming works out of the box. A
+runtime library from a major outside that set is refused rather than
+half-loaded: the line goes red with `ffmpeg: found <version> -
+incompatible build` and ffmpeg formats stay off. On such a machine
+install a supported major, or build levari there (a build compiled on
+the machine always matches its own ffmpeg). The version readout and the
+`libav.dir` prefill say exactly what was found and where, whichever way
+the check lands.
+
+`opus.dir` is the preferred directory for the **libopus** shared library
+(the Ogg/Opus decoder core): when set it is tried first, then the system
+search. On Windows it is the ONLY search root — empty means opus files
+are refused with a one-line stderr notice (the Defender truce; the
+Windows and macOS flagship builds ship the decoder core built in and
+need no setting either way).
 
 ## Media library
 

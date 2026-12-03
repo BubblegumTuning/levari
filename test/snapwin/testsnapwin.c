@@ -23,7 +23,10 @@
 #include <stdlib.h>
 
 typedef struct { int x, y, w, h; } FakeWin;
-static FakeWin fw_main, fw_pl, fw_eq, fw_url;
+static FakeWin fw_main, fw_pl, fw_eq, fw_url, fw_file;
+/* ui_file.c keeps FILE_W/FILE_H static; mirror the geometry here */
+#define TFILE_W 300
+#define TFILE_H (MAIN_H + PL_H)
 static int gmx, gmy;
 static Uint32 gmb;
 static int fails;
@@ -35,6 +38,7 @@ static FakeWin *slot(SDL_Window *w) {
     if (w == (SDL_Window *)&fw_pl)   return &fw_pl;
     if (w == (SDL_Window *)&fw_eq)   return &fw_eq;
     if (w == (SDL_Window *)&fw_url)  return &fw_url;
+    if (w == (SDL_Window *)&fw_file) return &fw_file;
     return NULL;
 }
 void SDL_GetWindowPosition(SDL_Window *w, int *x, int *y) { FakeWin *f = slot(w); *x = f->x; *y = f->y; }
@@ -110,6 +114,10 @@ static void eq_dock_above(void) {
 static void clear_snaps(void) {
     for (int i = 0; i < SNAP_NSLOT; i++) ui.snap[i].w = NULL;
 }
+/* the real dock path is ui_urlwin_open -> url_dock_above_main, and the
+   open sets url_visible=1; the hidden-window stack rule reads that flag,
+   so direct docks in tests must carry it too */
+static void dock_url(void) { url_dock_above_main(); ui.url_visible = 1; }
 /* canonical reset: main at (100,300), EQ snapped above (visible), URL
    real-sized (h given) but free at the far side, no URL snap */
 static void reset(int url_h) {
@@ -117,10 +125,12 @@ static void reset(int url_h) {
     fw_pl   = (FakeWin){ 100, 300 + MAIN_H, PL_W, PL_H };
     fw_eq   = (FakeWin){ 100, 300 - EQ_H, EQ_W, EQ_H };
     fw_url  = (FakeWin){ 600, 300, URL_W, url_h };
+    fw_file = (FakeWin){ 100, 500, TFILE_W, TFILE_H };
     clear_snaps();
     eq_dock_above();
     ui.eq_visible = 1;
     ui.pl_visible = 0; ui.pl_docked = 0;
+    ui.file_visible = 0;
     ui.drag = 0; ui.pressed = B_NONE;
     ui.url_visible = 0;
     refused_calls = 0; wall_top = 0;
@@ -134,11 +144,12 @@ int main(void) {
     ui.wpl   = (SDL_Window *)&fw_pl;
     ui.weq   = (SDL_Window *)&fw_eq;
     ui.wurl  = (SDL_Window *)&fw_url;
+    ui.wfile = (SDL_Window *)&fw_file;
 
     /* A: URL opens into a stacked edge: EQ is snapped above main, so the
        URL window inserts flush above MAIN and EQ is pushed above it */
     reset(URL_H);
-    url_dock_above_main();
+    dock_url();
     chk("A url docks flush above main x", fw_url.x, 100);
     chk("A url docks flush above main y", fw_url.y, 300 - URL_H);
     chk("A url snap slot dy", ui.snap[SNAP_URL].dy, -URL_H);
@@ -155,7 +166,7 @@ int main(void) {
 
     /* C: the 64 px no-ffmpeg height docks and stacks with ITS OWN height */
     reset(URL_H_NOFF);
-    url_dock_above_main();
+    dock_url();
     chk("C url 64px docks flush above main", fw_url.y, 300 - URL_H_NOFF);
     chk("C url 64px snap dy", ui.snap[SNAP_URL].dy, -URL_H_NOFF);
     chk("C eq pushed by 64px url", fw_eq.y, 300 - URL_H_NOFF - EQ_H);
@@ -167,11 +178,11 @@ int main(void) {
     reset(URL_H);
     ui.snap[0].w = NULL;                    /* EQ dragged away earlier */
     fw_eq.y = 500; fw_eq.x = 500;
-    url_dock_above_main();
+    dock_url();
     chk("D url alone above main", fw_url.y, 300 - URL_H);
     chk("D free eq untouched", fw_eq.y, 500);
     fw_url = (FakeWin){ 100 + MAIN_W, 300, URL_W, URL_H };  /* side-snapped */
-    url_dock_above_main();
+    dock_url();
     chk("D reopen re-docks above main", fw_url.y, 300 - URL_H);
     chk("D reopen re-docks x", fw_url.x, 100);
 
@@ -180,7 +191,7 @@ int main(void) {
        reverse ORDER — url docked first, then the EQ re-shown — keeps the
        EQ on its snap offset, so the dock-first order needs no pushback. */
     reset(URL_H);
-    url_dock_above_main();
+    dock_url();
     chk("E url first docks", fw_url.y, 300 - URL_H);
     chk("E eq (already above snap) pushed", fw_eq.y, 300 - URL_H - EQ_H);
     chk("E eq snap dy after url-first", ui.snap[0].dy, -(URL_H + EQ_H));
@@ -188,7 +199,7 @@ int main(void) {
     /* F: EQ title-strip drag onto the edge stacks ABOVE the docked URL
        (raw target within DOCK_SNAP of my-EQ_H; landing spot = top - wh) */
     reset(URL_H);
-    url_dock_above_main();
+    dock_url();
     ui.snap[0].w = NULL; fw_eq = (FakeWin){ 100, 500, EQ_W, EQ_H };
     SDL_Event e;
     ui.drag = 0; ui.pressed = B_NONE; gmb = 0;
@@ -263,7 +274,7 @@ int main(void) {
     /* I: main drag carries the whole above-stack (URL + EQ follow their
        snap offsets) */
     reset(URL_H);
-    url_dock_above_main();
+    dock_url();
     ui.drag = 0; ui.pressed = B_NONE; gmb = 0;
     gmx = 110; gmy = 305;
     mkdown(&e, 10, 10);
@@ -339,6 +350,63 @@ int main(void) {
     ui_url_close();
     chk("L unsnapped url close leaves eq docked", fw_eq.y, 300 - EQ_H);
     chk("L unsnapped url close clears nothing it did not own", ui.snap[0].w != NULL, 1);
+
+    /* M: hidden windows hold no stack space (field-reported bug: EQ hidden,
+       docking above main landed where the EQ's top edge would be).
+       M1: the reflow push skips the hidden EQ. M2: dragging the file
+       window (stand-in for song-info) onto the edge lands flush above
+       MAIN, not above the phantom EQ. M3: with the EQ VISIBLE the old
+       stacking still holds — the fix must not simply disable stacking. */
+    reset(URL_H);
+    ui.eq_visible = 0;
+    dock_url();
+    chk("M1 url docks flush above main (eq hidden)", fw_url.y, 300 - URL_H);
+    chk("M1 hidden eq not pushed by reflow", fw_eq.y, 300 - EQ_H);
+    ui_url_close();
+
+    /* walk the file window up onto the edge: 4 px steps from y=500;
+       flush target 300-TFILE_H=34, zone entry at candidate <= 46 = step 114,
+       then within-slack holds (the pin re-engages every step) */
+    ui.drag = 0; ui.pressed = B_NONE; gmb = 0;
+    gmx = 110; gmy = 510;
+    mkdown(&e, 10, 10);
+    loop_guard(&e);
+    ui_handle_file_mouse(&e);
+    chk("M2 file title press latches drag 9", ui.drag, 9);
+    for (int i = 0; i < 116; i++) {
+        gmy -= 4;
+        mkmotion(&e, gmx - fw_file.x, gmy - fw_file.y);
+        loop_guard(&e);
+        ui_handle_file_mouse(&e);
+    }
+    chk("M2 file snaps flush above main (hidden eq ignored)", fw_file.y, 300 - TFILE_H);
+    chk("M2 file snap x", fw_file.x, 100);
+    chk("M2 file snap dy flush", ui.snap[1].dy, -TFILE_H);
+    chk("M2 hidden eq untouched", fw_eq.y, 300 - EQ_H);
+    mkup(&e, gmx - fw_file.x, gmy - fw_file.y);
+    loop_guard(&e);
+    ui_handle_file_mouse(&e);
+
+    reset(URL_H);
+    ui.drag = 0; ui.pressed = B_NONE; gmb = 0;
+    gmx = 110; gmy = 510;
+    mkdown(&e, 10, 10);
+    loop_guard(&e);
+    ui_handle_file_mouse(&e);
+    /* same walk length as M2: the zone is measured against my-TFILE_H,
+       and after the pin the anchor keeps the candidate inside the slack
+       only for a few steps — stop right after engagement (G's rule) */
+    for (int i = 0; i < 116; i++) {
+        gmy -= 4;
+        mkmotion(&e, gmx - fw_file.x, gmy - fw_file.y);
+        loop_guard(&e);
+        ui_handle_file_mouse(&e);
+    }
+    chk("M3 file stacks above VISIBLE eq", fw_file.y, 300 - EQ_H - TFILE_H);
+    chk("M3 eq snap dy untouched by file snap", ui.snap[0].dy, -EQ_H);
+    mkup(&e, gmx - fw_file.x, gmy - fw_file.y);
+    loop_guard(&e);
+    ui_handle_file_mouse(&e);
 
     printf(fails ? "%d FAILURES\n" : "all pass\n", fails ? fails : 0);
     return fails != 0;

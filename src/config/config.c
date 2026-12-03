@@ -54,6 +54,8 @@ static void set_key(const char *k, char *v) {
         lv_strlcpy(cfg.lib_index, v, sizeof cfg.lib_index);
     } else if (!strcmp(k, "libav.dir")) {
         lv_strlcpy(cfg.libav_dir, v, sizeof cfg.libav_dir);
+    } else if (!strcmp(k, "opus.dir")) {
+        lv_strlcpy(cfg.opus_dir, v, sizeof cfg.opus_dir);
     } else if (!strcmp(k, "audio.backend")) {
         lv_strlcpy(cfg.audio_backend, v, sizeof cfg.audio_backend);
     } else if (!strcmp(k, "audio.device")) {
@@ -74,6 +76,9 @@ static void set_key(const char *k, char *v) {
         int o = onoff(v); if (o >= 0) cfg.shuffle = o;
     } else if (!strcmp(k, "player.fade_stop")) {
         int o = onoff(v); if (o >= 0) cfg.fade_stop = o;
+    } else if (!strcmp(k, "player.persistent_state")) {
+        /* memset default 0 = off; garbage stays off */
+        int o = onoff(v); if (o >= 0) cfg.persistent_state = o;
     } else if (!strcmp(k, "decode.allow_large")) {
         int o = onoff(v); if (o >= 0) cfg.allow_large = o;
     } else if (!strcmp(k, "ui.mini")) {
@@ -168,6 +173,7 @@ static int cfg_save_locked(void) {
         fprintf(f, "library.dir = %s\n", cfg.lib_dirs[i]);
     fprintf(f, "library.index = %s\n", cfg.lib_index);
     fprintf(f, "libav.dir = %s\n", cfg.libav_dir);
+    fprintf(f, "opus.dir = %s\n", cfg.opus_dir);
     fprintf(f, "audio.backend = %s\n", cfg.audio_backend);
     fprintf(f, "audio.device = %s\n", cfg.audio_device);
     fprintf(f, "daemon.socket = %s\n", cfg.socket_path);
@@ -178,6 +184,7 @@ static int cfg_save_locked(void) {
     if (cfg.shuffle_remember >= 0) fprintf(f, "player.shuffle_remember = %s\n", onoff_s(cfg.shuffle_remember));
     if (cfg.shuffle >= 0) fprintf(f, "player.shuffle = %s\n", onoff_s(cfg.shuffle));
     fprintf(f, "player.fade_stop = %s\n", onoff_s(cfg.fade_stop));
+    fprintf(f, "player.persistent_state = %s\n", onoff_s(cfg.persistent_state));
     fprintf(f, "decode.allow_large = %s\n", onoff_s(cfg.allow_large));
     fprintf(f, "ui.mini = %s\n", onoff_s(cfg.ui_mini));
     fprintf(f, "ui.always_on_top = %s\n", onoff_s(cfg.ui_aot));

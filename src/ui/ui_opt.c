@@ -27,8 +27,8 @@ static Rect opt_field_rect(int i) {
     Rect r = { OPT_FLD_X, OPT_ROWS[i].y, OPT_FLD_W, OPT_FLD_H };
     return r;
 }
-static Rect opt_save_rect(void)  { Rect r = { OPT_W - 142, 224, 60, 14 }; return r; }
-static Rect opt_close_rect(void) { Rect r = { OPT_W - 72,  224, 60, 14 }; return r; }
+static Rect opt_save_rect(void)  { Rect r = { OPT_W - 142, 248, 60, 14 }; return r; }
+static Rect opt_close_rect(void) { Rect r = { OPT_W - 72,  248, 60, 14 }; return r; }
 static Rect opt_clear_rect(void) { Rect r = { OPT_FLD_X + OPT_FLD_W + OPT_SCAN_GAP, OPT_ROWS[OPTF_LIBIDX].y, OPT_SCAN_W, OPT_FLD_H }; return r; }
 /* VERIFY sits RIGHT of CLEAR (same LIBIDX row, second button column) —
    under the LIBAV row it read as that field's button; VERIFY belongs to
@@ -42,6 +42,10 @@ static Rect opt_aot_rect(void)   { Rect r = { OPT_FLD_X, 208, 48, 14 }; return r
 /* mini-mode checkbox beside AOT: applies live via ui_set_mini (opens all
    three windows), SAVE only persists the startup default */
 static Rect opt_mini_rect(void)  { Rect r = { OPT_FLD_X + 52, 208, 48, 14 }; return r; }
+/* PERSIST checkbox beside MINI: player.persistent_state — save the
+   playlist + row + position + transport state at exit, restore at
+   launch. No live effect (the save happens at exit); SAVE persists */
+static Rect opt_persist_rect(void) { Rect r = { OPT_FLD_X + 104, 208, 48, 14 }; return r; }
 /* BASIC/ADVANCED/ABOUT tab buttons: small tabs in the title bar, right of
    the "OPTIONS" label (ends at x=52); visible on all three pages */
 static Rect opt_tab_basic_rect(void) { Rect r = { 60, 4, 38, 14 }; return r; }
@@ -101,11 +105,13 @@ static const char *opt_ff_label(int ok, const char *ver, int *red) {
     return "ffmpeg: not found - streaming unavailable";
 }
 /* Prefill a BLANK libav.dir field with the directory the probe resolved
-   the libraries from (design ruling 2026-11-07: detected -> show where). Field
-   only — cfg keeps its value until the usual save — and a filled field
-   is the user's decision, never overwritten. A pinned dir can make
-   loading no worse than an empty one: ff_dlopen falls back to the keg
-   paths and the bare soname search when the configured dir misses. */
+   the libraries from (design ruling 2026-11-07: detected -> show where).
+   Field only — cfg keeps its value until the usual save — and a filled
+   field is the user's decision, never overwritten. A pinned dir can make
+   loading no worse than an empty one: on linux/mac ff_dlopen falls back
+   to the keg paths and the bare soname search when the configured dir
+   misses (Windows is opt-in-only since 2026-11-27, but the ffmpeg
+   backend is compiled out there anyway). */
 static void ff_prefill_libav(int probe_ok, const char *dir) {
     if ((probe_ok == 1 || probe_ok == 3) && dir && dir[0] && !ui.opt_field[OPTF_LIBAV][0])
         lv_strlcpy(ui.opt_field[OPTF_LIBAV], dir, LV_MAX_PATH);
@@ -152,6 +158,7 @@ void ui_opt_open(void) {
     ui.opt_fade = cfg.fade_stop > 0;
     ui.opt_large = cfg.allow_large > 0;
     ui.opt_f10 = cfg.ui_always10 > 0;
+    ui.opt_persist = cfg.persistent_state > 0;
     ui.opt_vhz = (cfg.vis_hz == 24 || cfg.vis_hz == 30 || cfg.vis_hz == 60)
                  ? cfg.vis_hz : 10;
     ui.opt_rg = cfg.replaygain == 1 || cfg.replaygain == 2 ? cfg.replaygain : 0;
@@ -220,6 +227,7 @@ static void opt_save(void) {
     cfg.ui_mini = ui.mini;          /* ditto: the mini layout startup default */
     cfg.allow_large = ui.opt_large; /* player reads cfg at each load: no restart */
     cfg.ui_always10 = ui.opt_f10;   /* scheduler reads cfg live: no restart */
+    cfg.persistent_state = ui.opt_persist; /* the exit path reads it at exit */
     cfg.vis_hz = ui.opt_vhz;        /* ditto: the vis tick period is live */
     cfg.replaygain = ui.opt_rg;     /* ditto: the store lands on the player
                                        immediately (atomic), the cache
@@ -464,6 +472,10 @@ void ui_draw_opt(void) {
         skin_button(s, &rm, ui.pressed == OPTB_TMINI, ui.mini);
         font_puts(s, rm.x + (rm.w - font_w("MINI")) / 2, rm.y + 3, "MINI",
                   ui.mini ? ui_col(s, 0, 255, 0) : ui_col(s, 220, 220, 220));
+        Rect rp = opt_persist_rect();
+        skin_button(s, &rp, ui.pressed == OPTB_TPS, ui.opt_persist);
+        font_puts(s, rp.x + (rp.w - font_w("PERSIST")) / 2, rp.y + 3, "PERSIST",
+                  ui.opt_persist ? ui_col(s, 0, 255, 0) : ui_col(s, 220, 220, 220));
     }
     } else if (ui.opt_tab == 1) {
         /* ADVANCED page: LARGE = allow ingest of files over the 256 MB
@@ -511,7 +523,7 @@ void ui_draw_opt(void) {
                   ui.opt_vhz != 10 ? ui_col(s, 0, 224, 255) : ui_col(s, 220, 220, 220));
         /* 3-state cycle button (NOT a checkbox): ReplayGain playback mode;
            off is the default, so only track/album color as an override.
-           The row sits below SAVE/CLOSE (OPT_H carries the +28). */
+           The row SHARES its band with SAVE/CLOSE (OPT_H carries the +28). */
         font_puts(s, 10, 248, "RG: replaygain playback", ui_col(s, 220, 220, 220));
         font_puts(s, 10, 262, "cycle: off / track / album", ui_col(s, 120, 120, 120));
         Rect r5 = opt_rg_rect();
@@ -708,6 +720,8 @@ void ui_handle_opt_mouse(SDL_Event *e) {
         if (ui_in_rect(&ra, x, y)) { ui.pressed = OPTB_TAOT; return; }
         Rect rm = opt_mini_rect();
         if (ui_in_rect(&rm, x, y)) { ui.pressed = OPTB_TMINI; return; }
+        Rect rp = opt_persist_rect();
+        if (ui_in_rect(&rp, x, y)) { ui.pressed = OPTB_TPS; return; }
         for (int i = 0; i < OPTF_N; i++) {
             Rect f = opt_field_rect(i);
             if (ui_in_rect(&f, x, y)) {
@@ -767,6 +781,13 @@ void ui_handle_opt_mouse(SDL_Event *e) {
                     ui.aot = !ui.aot;
                     ui_set_aot(ui.aot);
                 }
+            }
+            else if (ui.pressed == OPTB_TPS) {
+                /* own case like AOT/MINI (the range check maps indices to
+                   opt_tog_rect): staged copy, no live effect — the exit
+                   path reads cfg; SAVE persists */
+                Rect rp = opt_persist_rect();
+                if (ui_in_rect(&rp, x, y)) ui.opt_persist = !ui.opt_persist;
             }
             else if (ui.pressed >= OPTB_TPL && ui.pressed <= OPTB_TFADE) {
                 int i = ui.pressed - OPTB_TPL;

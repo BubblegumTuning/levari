@@ -82,11 +82,41 @@ static int opus_syms(void) {
     LV_OPUS_BUILTIN_BIND();
     return opus_dec ? 0 : -1;
 #else
+    /* Platform split (design ruling 2026-11-27, refined same day): the
+       opt-in rule is WINDOWS-ONLY — the Defender heuristic that reads a
+       bare-soname probe walk as DefenseEvasion lives there. Windows:
+       opus.dir is the single search root, an empty value never reaches
+       dlopen (the era win98 build is the only Windows build that gets
+       here — the flagship links the builtin core above). Linux/macOS
+       keep the previous default behavior: bare sonames (plus the
+       Homebrew keg paths on macOS), with opus.dir, when set, tried
+       first — the same preferred-directory shape libav.dir has always
+       had. */
     void *h = NULL;
 #ifdef _WIN32
-    if (!h) h = dlopen("libopus-0.dll", RTLD_NOW | RTLD_LOCAL);
-    if (!h) h = dlopen("libopus.dll", RTLD_NOW | RTLD_LOCAL);
-#elif defined(__APPLE__)
+    if (!cfg.opus_dir[0]) return -1;
+    char ld[LV_MAX_PATH], nm[LV_MAX_PATH];
+    lv_expand_home(cfg.opus_dir, ld, sizeof ld);
+    static const char *OPUS_CANDS[] = { "libopus-0.dll", "libopus.dll" };
+    for (size_t i = 0; i < sizeof OPUS_CANDS / sizeof OPUS_CANDS[0] && !h; i++) {
+        snprintf(nm, sizeof nm, "%s/%s", ld, OPUS_CANDS[i]);
+        h = dlopen(nm, RTLD_NOW | RTLD_LOCAL);
+    }
+#else
+    if (cfg.opus_dir[0]) {
+        char ld[LV_MAX_PATH], nm[LV_MAX_PATH];
+        lv_expand_home(cfg.opus_dir, ld, sizeof ld);
+#ifdef __APPLE__
+        static const char *OPUS_BASES[] = { "libopus.0.dylib", "libopus.dylib" };
+#else
+        static const char *OPUS_BASES[] = { "libopus.so.0", "libopus.so" };
+#endif
+        for (size_t i = 0; i < sizeof OPUS_BASES / sizeof OPUS_BASES[0] && !h; i++) {
+            snprintf(nm, sizeof nm, "%s/%s", ld, OPUS_BASES[i]);
+            h = dlopen(nm, RTLD_NOW | RTLD_LOCAL);
+        }
+    }
+#ifdef __APPLE__
     static const char *OPUS_CANDS[] = {
         "libopus.0.dylib", "libopus.dylib",
         "/opt/homebrew/opt/opus/lib/libopus.0.dylib",
@@ -97,6 +127,7 @@ static int opus_syms(void) {
 #else
     if (!h) h = dlopen("libopus.so.0", RTLD_NOW | RTLD_LOCAL);
     if (!h) h = dlopen("libopus.so", RTLD_NOW | RTLD_LOCAL);
+#endif
 #endif
     if (!h) return -1;
     opus_create = (void *(*)(int, int, int *))dlsym(h, "opus_decoder_create");
@@ -866,8 +897,9 @@ static int lv_fmt_opus_open(Decoder *d, const char *path, int url) {
     if (opus_syms() != 0) {
         /* one line naming the missing codec core: every opus open failure
            on a host without libopus was otherwise silent (same mute class
-           as the e59230b fall-through) */
-        fprintf(stderr, "levari: opus playback needs the libopus library\n");
+           as the e59230b fall-through). Wording covers both postures:
+           install (linux/mac auto-search failed) or opus.dir (windows). */
+        fprintf(stderr, "levari: opus playback needs libopus (install it, or set opus.dir to its folder)\n");
         return -1;
     }
     Opus *o = calloc(1, sizeof *o);

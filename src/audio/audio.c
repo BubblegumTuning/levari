@@ -66,9 +66,21 @@ static SDL_AudioDeviceID sdl_dev;
    SDL's winmm backend died one line later: CreateSemaphore(NULL,...)
    returned NULL ("Couldn't create semaphore"), a kernel sync object
    this box refuses like it refused the CreateThread shapes. This
-   backend walks the SAME proven road with ZERO sync objects: four
-   prepared headers polled for WHDR_DONE from the player thread.
-   waveOut is the only road the box has never said no to. */
+   backend walks the SAME proven road: four prepared headers, DONE
+   scanned from the player thread. waveOut is the only road the box
+   has never said no to.
+   Pacing (Win2k field report 2026-11-29): the original CALLBACK_NULL
+   + Sleep(10) poll cost ~100 wake-ups per second all playback long —
+   the measured 3-5% background CPU vs Winamp's ~0 on the PII (the
+   decode itself is real work; the polling is not). CALLBACK_EVENT
+   makes the kernel signal an event on every device message, so the
+   player thread blocks until a buffer can free; the DONE scan stays
+   the source of truth (auto-reset may coalesce two completions into
+   one signal — the scan catches all, and a signal latched before the
+   wait returns immediately, so no wakeup is ever lost). Events are
+   hardware-proven on the reference box (batch 21 wake primitive);
+   semaphores are what it refused. If CreateEventA ever fails, the
+   old poll paces us (wo_done NULL). */
 #include <mmsystem.h>
 #define WO_BUFS 4
 #define WO_SIZE 8192 /* bytes/header: ~46 ms of 44.1k stereo */
@@ -76,6 +88,7 @@ static HWAVEOUT wo_dev;
 static WAVEHDR wo_hdr[WO_BUFS];
 static char wo_mem[WO_BUFS][WO_SIZE];
 static unsigned char wo_busy[WO_BUFS]; /* 1 = queued, not yet DONE */
+static HANDLE wo_done;                /* CALLBACK_EVENT target, NULL = poll */
 
 static int try_waveout(int rate, int channels) {
     WAVEFORMATEX wf;
@@ -92,8 +105,11 @@ static int try_waveout(int rate, int channels) {
     wf.wBitsPerSample = 16;
     wf.nBlockAlign = (WORD)(channels * 2);
     wf.nAvgBytesPerSec = (DWORD)rate * wf.nBlockAlign;
-    r = waveOutOpen(&wo_dev, 0, &wf, 0, 0, CALLBACK_NULL);
-    lv98_tracef("ao:wo open r=%d h=%p", (int)r, (void *)wo_dev);
+    if (!wo_done) wo_done = CreateEventA(NULL, FALSE, FALSE, NULL);
+    r = waveOutOpen(&wo_dev, 0, &wf, (DWORD_PTR)wo_done, 0,
+                    wo_done ? CALLBACK_EVENT : CALLBACK_NULL);
+    lv98_tracef("ao:wo open r=%d h=%p ev=%d", (int)r, (void *)wo_dev,
+                wo_done ? 1 : 0);
     if (r != MMSYSERR_NOERROR) return -1;
     for (i = 0; i < WO_BUFS; i++) {
         WAVEHDR *h = &wo_hdr[i];
@@ -301,10 +317,14 @@ int ao_write(const int16_t *buf, int frames) {
                 if (!wo_busy[i]) { fi = i; break; }
             if (fi < 0) {
                 /* backpressure = pacing: buffers drain at real time.
-                   Watchdog 5 s: a wedged device must never hang the
-                   player thread (short return; pos drift is the cost
-                   of a dead device, not a freeze of the whole UI) */
-                if (++spins > 500) {
+                   With CALLBACK_EVENT the thread BLOCKS until the device
+                   signals (100 ms slice keeps the watchdog counting if
+                   the event ever goes silent); without the event, the
+                   original poll paces us. Watchdog 5 s either way: a
+                   wedged device must never hang the player thread
+                   (short return; pos drift is the cost of a dead
+                   device, not a freeze of the whole UI) */
+                if (++spins > 50) {
                     static int wd_n;
                     if (wd_n < 2) {
                         wd_n++;
@@ -312,7 +332,8 @@ int ao_write(const int16_t *buf, int frames) {
                     }
                     break;
                 }
-                Sleep(10);
+                if (wo_done) WaitForSingleObject(wo_done, 100);
+                else Sleep(100);
                 continue;
             }
             {

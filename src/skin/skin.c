@@ -56,24 +56,33 @@ static void fill(SDL_Surface *s, int x, int y, int w, int h, Uint32 c) {
 static void hline(SDL_Surface *s, int x, int y, int w, Uint32 c) { fill(s, x, y, w, 1, c); }
 static void vline(SDL_Surface *s, int x, int y, int h, Uint32 c) { fill(s, x, y, 1, h, c); }
 
-/* one already-MAPRGB'd pixel, written at the surface's native format.
-   The glyph loops below used to write Uint32 unconditionally: true for
-   RGBA surfaces, but with SDL_HINT_FRAMEBUFFER_ACCELERATION=0 a software
-   window surface on a 16-bit display IS the native RGB565 framebuffer —
-   4-byte writes then clobber the neighbour and land at the wrong stride
-   (measured on the depth-16 Xvnc pentium4: every glyph edge smeared,
-   screenshots pixel-exact everywhere ELSE). Same contract for 24/8-bpp
-   surfaces, free for the common 32. */
-static void putpx(SDL_Surface *s, int px, int py, Uint32 c) {
-    Uint8 *d = (Uint8 *)s->pixels + (size_t)py * s->pitch
-               + (size_t)px * s->format->BytesPerPixel;
-    switch (s->format->BytesPerPixel) {
-    case 4: *(Uint32 *)d = c; break;
-    case 3: d[0] = (Uint8)c; d[1] = (Uint8)(c >> 8); d[2] = (Uint8)(c >> 16); break;
-    case 2: *(Uint16 *)d = (Uint16)c; break;
-    default: *d = (Uint8)c; break;
-    }
-}
+/* ---- glyph rasterizer core ------------------------------------------------
+   I/O spec (the bit-identical contract): each draw routine takes a surface,
+   a top-left, codepoints and an already-MAPRGB'd color, and writes the
+   glyph's LIT pixels in the surface's native format. Pixels outside the
+   routine's clip window (surface bounds, or [cx0,cx1) for the _clip
+   variants) are NEVER written — putpx ignored clip_rect BY CONTRACT (the
+   marquee passes an explicit horizontal clip instead); the 2x2 blocks of
+   font_puts_big went through SDL_FillRect and DO respect it. Each pixel is
+   written once with one color, so the pixel SET is the whole contract and
+   the write order within a glyph is free.
+
+   The BytesPerPixel switch is hoisted out of the pixel loops: every loop
+   body below is instantiated once per bpp (4/2/3/1 — all four must stay
+   reachable: 32 desktop, 16 pitft/RGB565 Xvnc, 24 exotic, 1 the x8bit
+   PseudoColor takeover). The native-write rule is load-bearing: with
+   SDL_HINT_FRAMEBUFFER_ACCELERATION=0 a software window surface on a
+   16-bit display IS the native RGB565 framebuffer — 4-byte writes then
+   clobber the neighbour and land at the wrong stride (measured on the
+   depth-16 Xvnc pentium4: every glyph edge smeared, screenshots
+   pixel-exact everywhere ELSE). Scalar only: no SIMD (i586/ARMv6 floor).
+   The macros read color/base/pitch from the enclosing function. */
+#define LV_PXW4(row, col) ((Uint32 *)(row))[(col)] = color
+#define LV_PXW2(row, col) ((Uint16 *)(row))[(col)] = (Uint16)color
+#define LV_PXW3(row, col) do { Uint8 *p_ = (row) + (size_t)(col) * 3; \
+    p_[0] = (Uint8)color; p_[1] = (Uint8)(color >> 8); \
+    p_[2] = (Uint8)(color >> 16); } while (0)
+#define LV_PXW1(row, col) ((Uint8 *)(row))[(col)] = (Uint8)color
 
 static void bevel(SDL_Surface *s, const Rect *r, Uint32 hi, Uint32 lo) {
     hline(s, r->x, r->y, r->w, hi);
@@ -262,17 +271,33 @@ static const unsigned char FONT[95][5] = {
     {0x08,0x04,0x08,0x10,0x08},
 };
 
+/* 5x7 body, instantiated per bpp. The px bounds (constant per column) and
+   py bounds (constant per row) hoist out of the lit-pixel test unchanged:
+   the same conjunction, evaluated once per column/row instead of per pixel. */
+#define FONT5X7_BODY(W) \
+    for (int col = 0; col < 5; col++) { \
+        int px = x + col; \
+        if (px < 0 || px >= w) continue; \
+        unsigned char bits = g[col]; \
+        for (int row = 0; row < 7; row++) { \
+            if (!(bits & (1 << row))) continue; \
+            int py = y + row; \
+            if (py < 0 || py >= h) continue; \
+            W(base + (size_t)py * pitch, px); \
+        } \
+    }
+
 void font_putc(SDL_Surface *s, int x, int y, int ch, Uint32 color) {
     if (ch < 32 || ch > 126) ch = '?';
     const unsigned char *g = FONT[ch - 32];
-    for (int col = 0; col < 5; col++) {
-        unsigned char bits = g[col];
-        for (int row = 0; row < 7; row++) {
-            if (!(bits & (1 << row))) continue;
-            int px = x + col, py = y + row;
-            if (px < 0 || py < 0 || px >= s->w || py >= s->h) continue;
-            putpx(s, px, py, color);
-        }
+    const int w = s->w, h = s->h;
+    Uint8 *base = (Uint8 *)s->pixels;
+    const size_t pitch = (size_t)s->pitch;
+    switch (s->format->BytesPerPixel) {
+    case 4:  FONT5X7_BODY(LV_PXW4) break;
+    case 2:  FONT5X7_BODY(LV_PXW2) break;
+    case 3:  FONT5X7_BODY(LV_PXW3) break;
+    default: FONT5X7_BODY(LV_PXW1) break;
     }
 }
 
@@ -308,6 +333,34 @@ int font_cp_w(unsigned cp) { return half16(cp) ? 6 : CJK_GLYPH_W + 1; }
 /* widths on the 16px grid: half-width is 8+1, CJK is 16+1 */
 int font_cp_w16(unsigned cp) { return half16(cp) ? 9 : CJK_GLYPH_W + 1; }
 
+/* 16x16 body, instantiated per bpp. The per-pixel px clip
+   (px = x + c against cx0/cx1/s->w) is constant per column, so it clamps
+   into [c0,c1) once per glyph and folds into cmask; each row then walks
+   only the LIT bits (bit i of the row maps to column 15-i-goff), so an
+   unlit column costs one AND instead of a test. Same pixel set — the
+   walk order within a row is right-to-left, free per the contract since
+   every pixel is written once with one color — and no writes outside
+   the clip. __builtin_ctz is scalar everywhere (bsf on i586, clz-form
+   on ARMv6, gcc 4.0.1 on Tiger). */
+#define FONT16_BODY(W) \
+    for (int r = 0; r < 16; r++) { \
+        unsigned b = g[r] & cmask; \
+        if (!b) continue; \
+        int py = y + r; \
+        if (py < 0 || py >= h) continue; \
+        Uint8 *rp = base + (size_t)py * pitch; \
+        while (b) { \
+            int c = 15 - __builtin_ctz(b) - goff; \
+            b &= b - 1; \
+            W(rp, x + c); \
+        } \
+    }
+
+/* cmask: the width=c1-c0 bit field whose top bit is column c0, i.e. bits
+   [16-goff-c1, 15-goff-c0]; every shift is in [0,15] because c0>=0,
+   c1<=gw, and goff+c1<=16 by the glyph-shape invariants above. */
+#define FONT16_CMASK() ((unsigned)((0xFFFFu >> (16 - width)) << (16 - goff - c1)))
+
 /* draw one codepoint inside a 16px line box whose top is y,
    pixels clipped to [cx0, cx1) */
 void font_putcp16_clip(SDL_Surface *s, int x, int y, unsigned cp, Uint32 color, int cx0, int cx1) {
@@ -316,17 +369,21 @@ void font_putcp16_clip(SDL_Surface *s, int x, int y, unsigned cp, Uint32 color, 
     int gw = cp < 0x80 || half ? 8 : 16;
     int goff = cp < 0x80 ? 0 : (half ? 4 : 0); /* 8-wide glyphs stored centered */
     if (!g) { font_putc(s, x, y + 9, '?', color); return; }
-    for (int r = 0; r < 16; r++) {
-        uint16_t bits = g[r];
-        if (!bits) continue;
-        int py = y + r;
-        if (py < 0 || py >= s->h) continue;
-        for (int c = 0; c < gw; c++) {
-            if (!(bits & (0x8000 >> (goff + c)))) continue;
-            int px = x + c;
-            if (px < cx0 || px >= cx1 || px >= s->w) continue;
-            putpx(s, px, py, color);
-        }
+    const int h = s->h;
+    Uint8 *base = (Uint8 *)s->pixels;
+    const size_t pitch = (size_t)s->pitch;
+    int c0 = cx0 - x, c1 = cx1 - x;   /* keep iff cx0 <= x+c < cx1 && x+c < w */
+    if (c0 < 0) c0 = 0;
+    if (c1 > gw) c1 = gw;
+    if (c1 > s->w - x) c1 = s->w - x;
+    int width = c1 - c0;
+    if (width <= 0) return;           /* whole glyph clipped away */
+    const unsigned cmask = FONT16_CMASK();
+    switch (s->format->BytesPerPixel) {
+    case 4:  FONT16_BODY(LV_PXW4) break;
+    case 2:  FONT16_BODY(LV_PXW2) break;
+    case 3:  FONT16_BODY(LV_PXW3) break;
+    default: FONT16_BODY(LV_PXW1) break;
     }
 }
 
@@ -348,21 +405,34 @@ void font_puts(SDL_Surface *s, int x, int y, const char *str, Uint32 color) {
 
 /* one codepoint on the small-font baseline y, pixels clipped to [cx0, cx1)
    (putpx ignores clip_rect, so the marquee needs an explicit horizontal
-   clip; CJK rides the 16px cell bottom-aligned, same as font_puts) */
+   clip; CJK rides the 16px cell bottom-aligned, same as font_puts).
+   NOTE: the ASCII branch clips px to [cx0,cx1) only — no s->w test,
+   callers pass a sane cx1; that asymmetry with font_putcp16_clip is the
+   shipped contract and is preserved verbatim. */
 void font_putcp_clip(SDL_Surface *s, int x, int y, unsigned cp, Uint32 color, int cx0, int cx1) {
     if (cp < 0x80) {
         if (cp < 32 || cp > 126) cp = '?';
         const unsigned char *g = FONT[cp - 32];
-        for (int col = 0; col < 5; col++) {
-            int px = x + col;
-            if (px < cx0 || px >= cx1) continue;
-            unsigned char bits = g[col];
-            for (int row = 0; row < 7; row++) {
-                if (!(bits & (1 << row))) continue;
-                int py = y + row;
-                if (py < 0 || py >= s->h) continue;
-                putpx(s, px, py, color);
-            }
+        const int h = s->h;
+        Uint8 *base = (Uint8 *)s->pixels;
+        const size_t pitch = (size_t)s->pitch;
+#define FONT5X7C_BODY(W) \
+        for (int col = 0; col < 5; col++) { \
+            int px = x + col; \
+            if (px < cx0 || px >= cx1) continue; \
+            unsigned char bits = g[col]; \
+            for (int row = 0; row < 7; row++) { \
+                if (!(bits & (1 << row))) continue; \
+                int py = y + row; \
+                if (py < 0 || py >= h) continue; \
+                W(base + (size_t)py * pitch, px); \
+            } \
+        }
+        switch (s->format->BytesPerPixel) {
+        case 4:  FONT5X7C_BODY(LV_PXW4) break;
+        case 2:  FONT5X7C_BODY(LV_PXW2) break;
+        case 3:  FONT5X7C_BODY(LV_PXW3) break;
+        default: FONT5X7C_BODY(LV_PXW1) break;
         }
     } else {
         font_putcp16_clip(s, x, y - 9, cp, color, cx0, cx1);
@@ -455,15 +525,44 @@ int font_w(const char *str) {
     return n ? n - 1 : 0;
 }
 
+/* 2x2-block body, instantiated per bpp. Each lit glyph pixel used to be
+   one SDL_FillRect of a 2x2 rect; SDL_FillRect's write set is the rect
+   intersected with clip_rect (SDL keeps clip_rect within the surface
+   bounds — default is the full surface), so hoisting those bounds once
+   per string and intersecting each block reproduces it exactly. */
+#define FONTBIG_BODY(W) \
+    for (int i = 0; str[i]; i++) { \
+        int ch = (unsigned char)str[i]; \
+        if (ch < 32 || ch > 126) ch = '?'; \
+        const unsigned char *g = FONT[ch - 32]; \
+        for (int c = 0; c < 5; c++) { \
+            unsigned char bits = g[c]; \
+            int bx = x + c * 2; \
+            for (int r = 0; r < 7; r++) { \
+                if (!(bits & (1 << r))) continue; \
+                int by = y + r * 2; \
+                int x0 = bx > cx0 ? bx : cx0, x1 = bx + 2 < cx1 ? bx + 2 : cx1; \
+                int y0 = by > cy0 ? by : cy0, y1 = by + 2 < cy1 ? by + 2 : cy1; \
+                for (int yy = y0; yy < y1; yy++) { \
+                    Uint8 *rp = base + (size_t)yy * pitch; \
+                    for (int xx = x0; xx < x1; xx++) W(rp, xx); \
+                } \
+            } \
+        } \
+        x += 12; \
+    }
+
 void font_puts_big(SDL_Surface *s, int x, int y, const char *str, Uint32 color) {
-    for (int i = 0; str[i]; i++) {
-        int ch = (unsigned char)str[i];
-        if (ch < 32 || ch > 126) ch = '?';
-        const unsigned char *g = FONT[ch - 32];
-        for (int c = 0; c < 5; c++)
-            for (int r = 0; r < 7; r++)
-                if (g[c] & (1 << r)) fill(s, x + c * 2, y + r * 2, 2, 2, color);
-        x += 12;
+    const int cx0 = s->clip_rect.x, cy0 = s->clip_rect.y;
+    const int cx1 = s->clip_rect.x + s->clip_rect.w;
+    const int cy1 = s->clip_rect.y + s->clip_rect.h;
+    Uint8 *base = (Uint8 *)s->pixels;
+    const size_t pitch = (size_t)s->pitch;
+    switch (s->format->BytesPerPixel) {
+    case 4:  FONTBIG_BODY(LV_PXW4) break;
+    case 2:  FONTBIG_BODY(LV_PXW2) break;
+    case 3:  FONTBIG_BODY(LV_PXW3) break;
+    default: FONTBIG_BODY(LV_PXW1) break;
     }
 }
 

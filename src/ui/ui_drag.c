@@ -30,6 +30,26 @@ static int snap_idx(SDL_Window *w) {
     return -1;
 }
 
+/* A hidden window holds no stack space. The EQ registers its above-main
+   snap at startup and keeps it while hidden (so it follows main and
+   reappears in place), but the stack-top target, the reflow push, and
+   main's dock-restore must all skip registered-but-hidden windows —
+   field report: with the EQ hidden, docking the song-info above main
+   landed where the EQ's top edge would be. The ui.*_visible flags are the
+   visibility truth: every Show/HideWindow site updates them in lockstep. */
+static int snap_shown(int i) {
+    switch (i) {
+    case 0:        return ui.eq_visible;
+    case 1:        return ui.file_visible;
+    case 2:        return search_is_open();
+    case 3:        return ui.opt_visible;
+#ifdef LV_URL_ENABLED
+    case SNAP_URL: return ui.url_visible;
+#endif
+    }
+    return 0;
+}
+
 void ui_reflow_above(SDL_Window *self, int cursor_y);
 
 void ui_snap_next_to_main(SDL_Window *w, int *x, int *y) {
@@ -61,6 +81,7 @@ void ui_snap_next_to_main(SDL_Window *w, int *x, int *y) {
             int top = my;
             for (int j = 0; j < SNAP_NSLOT; j++) {
                 if (!ui.snap[j].w || ui.snap[j].w == w || ui.snap[j].dy >= 0) continue;
+                if (!snap_shown(j)) continue;   /* hidden: holds no stack space */
                 int jx, jy;
                 SDL_GetWindowPosition(ui.snap[j].w, &jx, &jy);
                 if (jy < top) top = jy;
@@ -207,7 +228,7 @@ void ui_reflow_above(SDL_Window *self, int cursor_y) {
     SDL_GetWindowPosition(ui.wmain, &mx, &my);
     int left[SNAP_NSLOT], n = 0;
     for (int i = 0; i < SNAP_NSLOT; i++)
-        if (ui.snap[i].w && ui.snap[i].w != self && ui.snap[i].dy < 0) left[n++] = i;
+        if (ui.snap[i].w && ui.snap[i].w != self && ui.snap[i].dy < 0 && snap_shown(i)) left[n++] = i;
     /* nearest-to-main first = largest (least negative) dy, selected */
     while (n > 0) {
         int best = 0;
@@ -261,7 +282,7 @@ int ui_drag_dock_restore(void) {
         c[n].w = ui.wpl; c[n].dx = 0; c[n].dy = ui.mini ? MINI_H : MAIN_H; n++;
     }
     for (int i = 0; i < SNAP_NSLOT; i++)
-        if (ui.snap[i].w) { c[n].w = ui.snap[i].w; c[n].dx = ui.snap[i].dx; c[n].dy = ui.snap[i].dy; n++; }
+        if (ui.snap[i].w && snap_shown(i)) { c[n].w = ui.snap[i].w; c[n].dx = ui.snap[i].dx; c[n].dy = ui.snap[i].dy; n++; }
     int moved = 0;
     for (int i = 0; i < n; i++) {
         int tx, ty;

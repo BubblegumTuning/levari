@@ -18,7 +18,8 @@
    the fixture in the scratch cwd.
 
    Without a loadable libopus the pins OBSERVE-skip: the backend under
-   test cannot exist on such a host (dlopen'd, like every shipped build).
+   test cannot exist on such a host (dlopen'd on linux; win/mac ship the
+   builtin core).
 
    argv[1] = the repo test/ dir (ctest_home.sh --test-arg); cwd is the
    fresh scratch dir.
